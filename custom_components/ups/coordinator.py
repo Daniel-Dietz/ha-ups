@@ -17,8 +17,9 @@ from typing import Any
 
 import aiohttp
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant, callback
+from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
 from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers.event import async_track_point_in_utc_time
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 from homeassistant.util import dt as dt_util
@@ -230,6 +231,7 @@ class UPSCoordinator(DataUpdateCoordinator[list[dict]]):
         # instead (see parcels._planned_window).
         self._home_country = (hass.config.country or "").upper() or None
         self.delivered: list[dict] = []
+        self._cancel_delivery_expiration: CALLBACK_TYPE | None = None
         # tracking_code -> last successful raw payload, so a transient fetch
         # failure or a not-found blip keeps the parcel visible instead of
         # dropping its sensor. Persisted, so a restart publishes real parcels
@@ -952,6 +954,35 @@ class UPSCoordinator(DataUpdateCoordinator[list[dict]]):
         self.data = self._publish(raws)
         self.async_update_listeners()
 
+    def _cancel_delivery_timer(self) -> None:
+        """Cancel the pending local retention expiration."""
+        if self._cancel_delivery_expiration is not None:
+            self._cancel_delivery_expiration()
+            self._cancel_delivery_expiration = None
+
+    async def async_shutdown(self) -> None:
+        """Stop the retention timer and the regular coordinator scheduler."""
+        self._cancel_delivery_timer()
+        await super().async_shutdown()
+
+    def _update_delivered(self, delivered: list[dict]) -> None:
+        """Apply retention and schedule a local update for the next expiry."""
+        self._cancel_delivery_timer()
+        self.delivered, expires = apply_delivered_filter(delivered, self.config_entry)
+        if expires is not None and not self._shutdown_requested:
+            self._cancel_delivery_expiration = async_track_point_in_utc_time(
+                self.hass, self._async_expire_deliveries, expires
+            )
+
+    @callback
+    def _async_expire_deliveries(self, _: datetime) -> None:
+        """Update the sensors locally without changing polling or freshness."""
+        self._cancel_delivery_expiration = None
+        previously_visible = self.delivered
+        self._update_delivered(previously_visible)
+        if self.delivered != previously_visible:
+            self.async_update_listeners()
+
     def _publish(self, raws: list[dict]) -> list[dict]:
         """Normalise raw payloads into the active/delivered lists and events.
 
@@ -999,7 +1030,7 @@ class UPSCoordinator(DataUpdateCoordinator[list[dict]]):
         delivered_sorted = sort_parcels_by_ts(
             delivered, "delivered_at", descending=True
         )
-        self.delivered = apply_delivered_filter(delivered_sorted, self.config_entry)
+        self._update_delivered(delivered_sorted)
         normalized_active = sort_parcels_by_ts(active, "planned_from")
 
         # Events and remembered state cover every parcel; the retention option

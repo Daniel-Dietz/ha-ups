@@ -47,7 +47,7 @@ def _parcel(
 
 def test_incoming_counts_and_lists():
     coordinator = _coordinator([_parcel("A"), _parcel("B")])
-    sensor = UPSIncomingParcelsSensor(coordinator, _entry(), lambda _: None, set())
+    sensor = UPSIncomingParcelsSensor(coordinator, _entry())
     assert sensor.native_value == 2
     assert len(sensor.extra_state_attributes["parcels"]) == 2
 

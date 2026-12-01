@@ -101,9 +101,13 @@ async def test_update_contents_normalizes_the_code(hass):
     await _call(
         hass,
         "update_contents",
-        {CONF_TRACKING_CODE: " 1z999aa10123456784 ", "contents": "Running shoes"},
+        {CONF_TRACKING_CODE: " 1z999-aa1 0123456784 ", "contents": "Running shoes"},
     )
     assert _contents(entry, ACTIVE_CODE) == "Running shoes"
+    await _call(
+        hass, "update_contents", {CONF_TRACKING_CODE: "1Z 999 AA1 0123 4567 84"}
+    )
+    assert _contents(entry, ACTIVE_CODE) is None
 
 
 async def test_update_contents_works_for_a_code_that_is_not_tracked(hass):

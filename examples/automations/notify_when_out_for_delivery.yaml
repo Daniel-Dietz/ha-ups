@@ -29,4 +29,4 @@ actions:
         today
         {% endif %}
       data:
-        clickAction: "{{ trigger.event.data.url }}"
+        clickAction: "https://www.ups.com/track?tracknum={{ trigger.event.data.barcode | urlencode }}"

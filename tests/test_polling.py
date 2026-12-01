@@ -9,7 +9,10 @@ from datetime import UTC, datetime, timedelta
 import time
 from unittest.mock import AsyncMock
 
-from pytest_homeassistant_custom_component.common import MockConfigEntry
+from pytest_homeassistant_custom_component.common import (
+    MockConfigEntry,
+    async_fire_time_changed,
+)
 
 from custom_components.ups.api import UPSApiError
 from custom_components.ups.const import (
@@ -194,6 +197,35 @@ async def test_update_interval_none_when_nothing_tracked(hass):
 
     assert coordinator.update_interval is None
     assert coordinator.current_tier_minutes is None
+
+
+async def test_delivery_expires_locally_without_resuming_polling(hass, freezer):
+    freezer.move_to("2026-04-29T14:00:00+00:00")
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        options={CONF_PARCELS: [{CONF_TRACKING_CODE: DELIVERED_CODE}]},
+    )
+    entry.add_to_hass(hass)
+    client = _fake_client()
+    client.async_get_parcel.return_value = delivered_sample()
+    coordinator = UPSCoordinator(hass, client, entry)
+    await coordinator.async_refresh()
+    assert len(coordinator.delivered) == 1
+    assert coordinator.update_interval is None
+    last_success = coordinator.last_success_time
+    client.async_get_parcel.reset_mock()
+    updated = []
+    coordinator.async_add_listener(lambda: updated.append(coordinator.delivered))
+
+    freezer.tick(timedelta(days=7))
+    async_fire_time_changed(hass, datetime.now(UTC))
+    await hass.async_block_till_done()
+
+    assert coordinator.delivered == []
+    assert updated == [[]]
+    assert coordinator.last_success_time == last_success
+    assert coordinator.update_interval is None
+    client.async_get_parcel.assert_not_called()
 
 
 async def test_update_interval_resumes_once_a_parcel_is_added(hass):

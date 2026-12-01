@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterable
+import re
 
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.storage import Store
@@ -36,9 +37,9 @@ def join_contents(
     return clean_contents("; ".join(seen)) if seen else None
 
 
-def normalize_code(code: object) -> str:
-    """Return the key under which a tracking code is stored and looked up."""
-    return str(code).strip().upper()
+def normalize_tracking_code(code: object) -> str:
+    """Return the same canonical code for tracking, notes and restored keys."""
+    return re.sub(r"[^A-Z0-9]+", "", "" if code is None else str(code).upper())
 
 
 class ContentsStore:
@@ -59,18 +60,24 @@ class ContentsStore:
         if not isinstance(by_code, dict):
             return
         for code, text in by_code.items():
+            key = normalize_tracking_code(code)
             cleaned = clean_contents(text)
-            if cleaned:
-                self._by_code[normalize_code(code)] = cleaned
+            if key and cleaned:
+                if code == key:
+                    self._by_code[key] = cleaned
+                else:
+                    self._by_code.setdefault(key, cleaned)
 
     def get(self, code: object) -> str | None:
         """Return the value for ``code``, or ``None``."""
-        return self._by_code.get(normalize_code(code))
+        return self._by_code.get(normalize_tracking_code(code))
 
     @callback
     def async_set(self, code: object, text: str | None) -> bool:
         """Set, replace or (with ``None``) clear a value; True when it changed."""
-        key = normalize_code(code)
+        key = normalize_tracking_code(code)
+        if not key:
+            return False
         cleaned = clean_contents(text)
         if cleaned is None:
             if key not in self._by_code:

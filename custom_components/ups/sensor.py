@@ -13,7 +13,7 @@ from homeassistant.components.sensor import (
 )
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import EntityCategory
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
@@ -38,9 +38,7 @@ async def async_setup_entry(
     async_add_entities: AddEntitiesCallback,
 ) -> None:
     """Set up UPS sensor entities from a config entry."""
-    # The coordinator is already refreshed by __init__.py before platforms are
-    # forwarded, so ConfigEntryNotReady is raised from the entry setup rather
-    # than (too late) from this forwarded platform.
+    # The coordinator already has the parcel list seeded from the cache.
     coordinator = entry.runtime_data.coordinator
 
     current_barcodes: set[str] = {p.get("barcode", "") for p in coordinator.data or []}
@@ -69,11 +67,7 @@ async def async_setup_entry(
             if barcode not in current_barcodes:
                 registry.async_remove(entity_entry.entity_id)
 
-    entities: list[SensorEntity] = [
-        UPSIncomingParcelsSensor(
-            coordinator, entry, async_add_entities, current_barcodes
-        ),
-    ]
+    entities: list[SensorEntity] = [UPSIncomingParcelsSensor(coordinator, entry)]
     entities.extend(
         UPSParcelSensor(coordinator, entry, parcel.get("barcode", ""))
         for parcel in coordinator.data or []
@@ -84,16 +78,30 @@ async def async_setup_entry(
     entities.append(UPSDeliveredParcelsSensor(coordinator, entry))
     entities.append(UPSLastUpdateSensor(coordinator, entry))
 
+    @callback
+    def sync_parcel_entities() -> None:
+        """Keep individual parcel sensors in sync even if summaries are disabled."""
+        nonlocal current_barcodes
+        latest = {parcel.get("barcode", "") for parcel in coordinator.data or []}
+        new_barcodes = latest - current_barcodes
+        if new_barcodes:
+            async_add_entities(
+                UPSParcelSensor(coordinator, entry, barcode) for barcode in new_barcodes
+            )
+        for barcode in current_barcodes - latest:
+            entity_id = registry.async_get_entity_id(
+                "sensor", DOMAIN, f"{entry_id}_{barcode}"
+            )
+            if entity_id is not None:
+                registry.async_remove(entity_id)
+        current_barcodes = latest
+
     async_add_entities(entities)
+    entry.async_on_unload(coordinator.async_add_listener(sync_parcel_entities))
 
 
 class UPSIncomingParcelsSensor(CoordinatorEntity[UPSCoordinator], SensorEntity):
-    """Summary sensor: count of active (not-yet-delivered) tracked parcels.
-
-    Spawns a per-parcel sensor for each new barcode and removes stale ones
-    from the registry (via the registry, not self-removal, to avoid the ghost
-    entity race).
-    """
+    """Summary sensor: count of active (not-yet-delivered) tracked parcels."""
 
     _attr_has_entity_name = True
     _attr_translation_key = "incoming_parcels"
@@ -101,20 +109,11 @@ class UPSIncomingParcelsSensor(CoordinatorEntity[UPSCoordinator], SensorEntity):
     _attr_attribution = ATTRIBUTION
     _unrecorded_attributes = frozenset({"parcels"})
 
-    def __init__(
-        self,
-        coordinator: UPSCoordinator,
-        entry: ConfigEntry,
-        async_add_entities: AddEntitiesCallback,
-        known_barcodes: set[str] | None = None,
-    ) -> None:
+    def __init__(self, coordinator: UPSCoordinator, entry: ConfigEntry) -> None:
         """Initialize the sensor."""
         super().__init__(coordinator)
-        self._entry = entry
-        self._async_add_entities = async_add_entities
         self._attr_unique_id = f"{entry.entry_id}_incoming_parcels"
         self._attr_device_info = build_device_info(entry)
-        self._known_barcodes: set[str] = known_barcodes or set()
 
     @property
     def native_value(self) -> int:
@@ -125,31 +124,6 @@ class UPSIncomingParcelsSensor(CoordinatorEntity[UPSCoordinator], SensorEntity):
     def extra_state_attributes(self) -> dict[str, Any]:
         """Return the extra state attributes."""
         return {"parcels": self.coordinator.data or []}
-
-    def _handle_coordinator_update(self) -> None:
-        current_barcodes: set[str] = {
-            p.get("barcode", "") for p in (self.coordinator.data or [])
-        }
-
-        new_barcodes = current_barcodes - self._known_barcodes
-        if new_barcodes:
-            self._async_add_entities(
-                UPSParcelSensor(self.coordinator, self._entry, barcode)
-                for barcode in new_barcodes
-            )
-
-        removed_barcodes = self._known_barcodes - current_barcodes
-        if removed_barcodes:
-            registry = er.async_get(self.hass)
-            for barcode in removed_barcodes:
-                entity_id = registry.async_get_entity_id(
-                    "sensor", DOMAIN, f"{self._entry.entry_id}_{barcode}"
-                )
-                if entity_id:
-                    registry.async_remove(entity_id)
-
-        self._known_barcodes = current_barcodes
-        super()._handle_coordinator_update()
 
 
 class UPSParcelSensor(CoordinatorEntity[UPSCoordinator], SensorEntity):

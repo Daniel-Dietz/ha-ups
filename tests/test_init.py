@@ -4,6 +4,7 @@ from unittest.mock import AsyncMock, patch
 
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.helpers import entity_registry as er
+import pytest
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.ups.api import UPSApiError
@@ -105,7 +106,8 @@ async def test_setup_without_parcels_still_loads(hass):
     assert entry.state is ConfigEntryState.LOADED
 
 
-async def test_per_parcel_sensor_spawn_and_remove(hass):
+@pytest.mark.parametrize("disable_summary", [False, True])
+async def test_per_parcel_sensor_spawn_and_remove(hass, disable_summary):
     entry = MockConfigEntry(
         domain=DOMAIN,
         unique_id=DOMAIN,
@@ -113,18 +115,27 @@ async def test_per_parcel_sensor_spawn_and_remove(hass):
     )
     entry.add_to_hass(hass)
 
+    registry = er.async_get(hass)
+    if disable_summary:
+        summary = registry.async_get_or_create(
+            "sensor",
+            DOMAIN,
+            f"{entry.entry_id}_incoming_parcels",
+            config_entry=entry,
+            disabled_by=er.RegistryEntryDisabler.USER,
+        )
     mock = AsyncMock(return_value=_sample())
     with patch("custom_components.ups.api.UPSApiClient.async_get_parcel", new=mock):
         assert await hass.config_entries.async_setup(entry.entry_id)
         await hass.async_block_till_done()
 
-        registry = er.async_get(hass)
         assert registry.async_get_entity_id(
             "sensor", DOMAIN, f"{entry.entry_id}_{ACTIVE_CODE}"
         )
+        if disable_summary:
+            assert hass.states.get(summary.entity_id) is None
 
-        # The next poll returns a different tracking code: the summary sensor
-        # spawns a new per-parcel sensor and removes the stale one.
+        # A different tracking code adds its entity and removes the stale one.
         mock.return_value = _sample(OTHER_CODE)
         await entry.runtime_data.coordinator.async_request_refresh()
         await hass.async_block_till_done()

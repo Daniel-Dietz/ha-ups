@@ -14,9 +14,9 @@ from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers import config_validation as cv
 import voluptuous as vol
 
-from .config_flow import normalize_tracking_code, valid_tracking_code
+from .config_flow import valid_tracking_code
 from .const import CONF_CONTENTS, CONF_PARCELS, CONF_TRACKING_CODE, DOMAIN
-from .contents import normalize_code
+from .contents import normalize_tracking_code
 
 SERVICE_TRACK_PARCEL = "track_parcel"
 SERVICE_UNTRACK_PARCEL = "untrack_parcel"
@@ -102,7 +102,7 @@ def async_setup_services(hass: HomeAssistant) -> None:
 
     async def _update_contents(call: ServiceCall) -> None:
         """Update the local contents note without sending it to UPS."""
-        tracking_code = normalize_code(call.data[CONF_TRACKING_CODE])
+        tracking_code = normalize_tracking_code(call.data[CONF_TRACKING_CODE])
         if not tracking_code:
             raise ServiceValidationError("A tracking code is required")
         coordinator = _loaded_coordinator(_resolve_entry(hass))

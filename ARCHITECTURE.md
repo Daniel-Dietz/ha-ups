@@ -154,7 +154,7 @@ so the carrier-specific half is unit-testable without Home Assistant.
   suite-wide machinery, identical across carriers.
 
 ### `sensor.py`
-- `UPSIncomingParcelsSensor` — active count; also owns the lifecycle of the
+- `UPSIncomingParcelsSensor` — active count. The sensor platform owns the lifecycle of the
   per-parcel sensors (creates new barcodes, removes stale ones **via the
   entity registry**, never by self-removal).
 - `UPSParcelSensor` — one per active parcel, keyed by barcode.
