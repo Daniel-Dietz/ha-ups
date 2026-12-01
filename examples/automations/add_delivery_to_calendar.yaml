@@ -34,7 +34,7 @@ actions:
         UPS: {{ trigger.event.data.barcode }}
       description: >-
         Status: {{ trigger.event.data.status }}
-        {{ trigger.event.data.url }}
+        https://www.ups.com/track?tracknum={{ trigger.event.data.barcode | urlencode }}
       start_date_time: "{{ trigger.event.data.new_planned_from }}"
       end_date_time: >-
         {{ trigger.event.data.new_planned_to

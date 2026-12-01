@@ -725,19 +725,23 @@ def _delivered_pair() -> list[dict]:
 
 
 def test_delivered_filter_by_days():
-    kept = apply_delivered_filter(_delivered_pair(), _entry("days", 7))
+    parcels = _delivered_pair()
+    kept, expires = apply_delivered_filter(parcels, _entry("days", 7))
     assert [p["barcode"] for p in kept] == ["RECENT"]
+    assert expires == datetime.fromisoformat(parcels[0]["delivered_at"]) + timedelta(
+        days=7
+    )
 
 
 def test_delivered_filter_by_count():
     parcels = _delivered_pair()
-    assert apply_delivered_filter(parcels, _entry("parcels", 1)) == parcels[:1]
+    assert apply_delivered_filter(parcels, _entry("parcels", 1)) == (parcels[:1], None)
 
 
 def test_delivered_filter_keeps_unparseable_timestamp():
     """Better to show a parcel with a broken date than to silently drop it."""
     parcels = [{"barcode": "WEIRD", "delivered_at": "nonsense"}]
-    assert apply_delivered_filter(parcels, _entry("days", 7)) == parcels
+    assert apply_delivered_filter(parcels, _entry("days", 7)) == (parcels, None)
 
 
 def test_a_parcel_at_a_pickup_point_publishes_pickup_true():

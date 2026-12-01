@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import logging
-import re
 from typing import Any
 
 from homeassistant.config_entries import (
@@ -27,18 +26,9 @@ from .const import (
     DEFAULT_INCLUDE_HISTORY,
     DOMAIN,
 )
+from .contents import normalize_tracking_code
 
 _LOGGER = logging.getLogger(__name__)
-
-
-def normalize_tracking_code(value: str) -> str:
-    """Return the tracking code upper-cased with separators stripped.
-
-    The endpoint accepted a lowercase ``1z…`` and echoed it upper-cased, so
-    upper-casing before sending mirrors the site's own behaviour rather than
-    second-guessing it.
-    """
-    return re.sub(r"[^A-Z0-9]+", "", (value or "").upper())
 
 
 def valid_tracking_code(value: str) -> bool:

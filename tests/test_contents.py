@@ -12,7 +12,7 @@ from custom_components.ups.contents import (
     ContentsStore,
     clean_contents,
     join_contents,
-    normalize_code,
+    normalize_tracking_code,
 )
 
 STORE_KEY = f"{DOMAIN}.contents.entry1"
@@ -55,9 +55,25 @@ def test_join_contents_applies_the_filler_and_the_cap():
     assert len(join_contents(["x" * 100, "y" * 100])) <= CONTENTS_MAX_LEN
 
 
-def test_normalize_code_strips_and_uppercases():
-    assert normalize_code("  ex-123 ") == "EX-123"
-    assert normalize_code(123) == "123"
+def test_contents_keys_use_the_canonical_tracking_code():
+    assert normalize_tracking_code("  ex-123 ") == "EX123"
+    assert normalize_tracking_code(123) == "123"
+
+
+async def test_restore_canonicalizes_legacy_keys_without_overwriting_canonical_notes(
+    hass, hass_storage
+):
+    hass_storage[STORE_KEY] = {
+        "version": 1,
+        "key": STORE_KEY,
+        "data": {"by_code": {"EX-1": "legacy", "EX2": "current", "EX-2": "older"}},
+    }
+    store = ContentsStore(hass, "entry1")
+    await store.async_load()
+    assert store.get("EX1") == "legacy"
+    assert store.get("EX 2") == "current"
+    assert store.async_set("EX-1", None)
+    assert store.get("EX1") is None
 
 
 async def test_store_starts_empty_and_sets_replaces_clears(hass):

@@ -928,8 +928,10 @@ def sort_parcels_by_ts(
     return [parcel for _, parcel in with_ts] + without_ts
 
 
-def apply_delivered_filter(parcels: list[dict], entry: ConfigEntry) -> list[dict]:
-    """Trim the delivered list per the entry's retention option.
+def apply_delivered_filter(
+    parcels: list[dict], entry: ConfigEntry
+) -> tuple[list[dict], datetime | None]:
+    """Return visible deliveries and the first upcoming time-based expiration.
 
     ``parcels`` must already be sorted newest-first. ``days`` keeps deliveries
     from the last N days (an unparseable ``delivered_at`` is kept rather than
@@ -942,12 +944,21 @@ def apply_delivered_filter(parcels: list[dict], entry: ConfigEntry) -> list[dict
     amount = int(
         options.get(CONF_DELIVERED_FILTER_AMOUNT, DEFAULT_DELIVERED_FILTER_AMOUNT)
     )
-    if filter_type == "days":
-        cutoff = datetime.now(UTC) - timedelta(days=amount)
-        return [
-            parcel
-            for parcel in parcels
-            if (parsed := parse_iso(parcel.get("delivered_at"))) is None
-            or parsed >= cutoff
-        ]
-    return parcels[:amount]
+    if filter_type != "days":
+        return parcels[:amount], None
+
+    now = datetime.now(UTC)
+    retention = timedelta(days=amount)
+    keep = []
+    next_expiration = None
+    for parcel in parcels:
+        delivered_at = parse_iso(parcel.get("delivered_at"))
+        if delivered_at is None:
+            keep.append(parcel)
+            continue
+        expiration = delivered_at + retention
+        if expiration > now:
+            keep.append(parcel)
+            if next_expiration is None or expiration < next_expiration:
+                next_expiration = expiration
+    return keep, next_expiration
