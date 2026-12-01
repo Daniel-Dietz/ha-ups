@@ -187,9 +187,18 @@ def test_last_update_sensor():
     coordinator.update_interval = timedelta(minutes=31)
     sensor = UPSLastUpdateSensor(coordinator, entry)
     assert sensor.native_value == moment
-    assert sensor.extra_state_attributes == {"poll_paused": False, "poll_interval_seconds": 1860}
+    assert sensor.extra_state_attributes == {
+        "poll_paused": False,
+        "poll_interval_seconds": 1860,
+    }
     entry.pref_disable_polling = True
-    assert sensor.extra_state_attributes == {"poll_paused": True, "poll_interval_seconds": None}
+    assert sensor.extra_state_attributes == {
+        "poll_paused": True,
+        "poll_interval_seconds": None,
+    }
     entry.pref_disable_polling = False
     coordinator.update_interval = None
-    assert sensor.extra_state_attributes == {"poll_paused": True, "poll_interval_seconds": None}
+    assert sensor.extra_state_attributes == {
+        "poll_paused": True,
+        "poll_interval_seconds": None,
+    }
