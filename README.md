@@ -246,4 +246,4 @@ submitting a large change.
 
 ### Poll schedule diagnostics
 
-The account's last successful update sensor exposes `poll_paused` and `poll_interval_seconds`. The interval follows the coordinator, including changes in overnight cadence. A paused account publishes a null interval. The timestamp continues to represent the last successful retrieval.
+The diagnostic **Next expected update** sensor estimates the next automatic refresh from the last successful retrieval and the current coordinator interval. It follows dynamic schedules (including overnight quiet hours) and is unknown before the first successful retrieval or when automatic polling is suspended. The `poll_paused` attribute distinguishes intentional suspension from an unknown estimate. The sensor is unavailable when the coordinator reports a failed update. The estimate does not include every scheduling delay or rate-limit retry; allow a small grace period. The existing Last successful update sensor remains unchanged.

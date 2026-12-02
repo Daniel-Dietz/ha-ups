@@ -254,3 +254,7 @@ Coverage must stay **above 95%** (silver `test-coverage` rule). Run before
 committing. A code change updates the README, `ARCHITECTURE.md` and this file
 in the same commit; API mechanics live in `carrier-research/ups/api/`, never
 here.
+
+## Next expected update diagnostic
+
+The diagnostic **Next expected update** sensor estimates the next automatic refresh from the last successful retrieval and the current coordinator interval. It follows dynamic schedules (including overnight quiet hours) and is unknown before the first successful retrieval or when automatic polling is suspended. The `poll_paused` attribute distinguishes intentional suspension from an unknown estimate. The sensor is unavailable when the coordinator reports a failed update. The estimate does not include every scheduling delay or rate-limit retry; allow a small grace period. The existing Last successful update sensor remains unchanged.
