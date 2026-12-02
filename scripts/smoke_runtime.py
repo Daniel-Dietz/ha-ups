@@ -50,7 +50,9 @@ def state_by_uid(hass: HomeAssistant, platform: str, domain: str, uid: str):
     return state
 
 
-async def run_runtime(aggregator_source: Path) -> None:
+async def run_runtime(
+    aggregator_source: Path, *, expect_unverified_coverage: bool = False
+) -> None:
     """Verify real config flows, registry discovery, deduplication and events."""
     with TemporaryDirectory(prefix="ups-ha-smoke-") as tmp:
         config_dir = Path(tmp)
@@ -108,15 +110,16 @@ async def run_runtime(aggregator_source: Path) -> None:
                 fetch.assert_not_called()
                 uid = f"{ups.entry_id}_incoming_parcels"
                 assert state_by_uid(hass, "sensor", "ups", uid).state == "0"
-                assert (
-                    state_by_uid(
-                        hass,
-                        "sensor",
-                        "parcel_aggregator",
-                        "parcel_aggregator_incoming",
-                    ).state
-                    == "0"
+                aggregate = state_by_uid(
+                    hass, "sensor", "parcel_aggregator", "parcel_aggregator_incoming"
                 )
+                if expect_unverified_coverage:
+                    assert aggregate.state == "unknown"
+                    assert aggregate.attributes["any_available"] is False
+                    assert aggregate.attributes["coverage_complete"] is False
+                    assert aggregate.attributes["parcels"] == []
+                else:
+                    assert aggregate.state == "0"
 
                 await hass.services.async_call(
                     "ups", "track_parcel", {"tracking_code": CODE}, blocking=True
@@ -206,8 +209,18 @@ def main() -> None:
     """Parse the required upstream checkout path and run the smoke test."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--aggregator-source", type=Path, required=True)
+    parser.add_argument(
+        "--expect-unverified-coverage",
+        action="store_true",
+        help="Require unknown before the first successful source refresh",
+    )
     args = parser.parse_args()
-    asyncio.run(run_runtime(args.aggregator_source.resolve()))
+    asyncio.run(
+        run_runtime(
+            args.aggregator_source.resolve(),
+            expect_unverified_coverage=args.expect_unverified_coverage,
+        )
+    )
 
 
 if __name__ == "__main__":
