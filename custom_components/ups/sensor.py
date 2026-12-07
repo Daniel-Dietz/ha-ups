@@ -363,12 +363,12 @@ class UPSNextUpdateSensor(CoordinatorEntity[UPSCoordinator], SensorEntity):
 
     @property
     def native_value(self) -> datetime | None:
-        """Estimate the next update from the successful poll and effective interval."""
+        """Estimate the next update from its scheduling cycle and effective interval."""
         interval = self.coordinator.update_interval
-        last_success = self.coordinator.last_success_time
-        if self._entry.pref_disable_polling or interval is None or last_success is None:
+        scheduled = self.coordinator.poll_schedule_time
+        if self._entry.pref_disable_polling or interval is None or scheduled is None:
             return None
-        return last_success + interval
+        return scheduled + interval
 
     @property
     def extra_state_attributes(self) -> dict[str, bool]:

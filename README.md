@@ -45,8 +45,10 @@ A custom Home Assistant integration that tracks your [UPS](https://www.ups.com/t
 - `ups.track_parcel` / `ups.untrack_parcel` services, so a dashboard button can add a parcel
 - Events + device triggers for no-code automations (parcel registered, status changed, delivered)
 - Opt-in per-parcel status history
-- A diagnostic last-update sensor
+- Separate diagnostics for the last successful retrieval and the next expected update
 - Budget-controlled manual refresh button: requests the normal coordinator cycle; it cannot bypass the budget or cooldown.
+
+The next-update estimate follows the latest scheduled cycle, including budget waits and failure cooldowns. It does not advance the separate last-success timestamp. A known schedule can be displayed before the first successful retrieval; a paused or unknown schedule has no forecast.
 
 ## Requirements
 
@@ -246,4 +248,4 @@ submitting a large change.
 
 ### Poll schedule diagnostics
 
-The diagnostic **Next expected update** sensor estimates the next automatic refresh from the last successful retrieval and the current coordinator interval. It follows dynamic schedules (including overnight quiet hours) and is unknown before the first successful retrieval or when automatic polling is suspended. The `poll_paused` attribute distinguishes intentional suspension from an unknown estimate. The sensor is unavailable when the coordinator reports a failed update. The estimate does not include every scheduling delay or rate-limit retry; allow a small grace period. The existing Last successful update sensor remains unchanged.
+The diagnostic **Next expected update** sensor estimates the next automatic refresh from the latest scheduling cycle and its effective coordinator interval, including budget waits, failure cooldowns and restored cache scheduling. A known schedule can be displayed before the first successful retrieval; an unknown or suspended schedule has no forecast. The `poll_paused` attribute distinguishes intentional suspension from an unknown estimate. The sensor is unavailable when the coordinator reports a failed update. The estimate does not include every Home Assistant scheduling delay; allow a small grace period. The separate Last successful update sensor advances only under its existing successful-retrieval rules, so a forecast does not make cached data appear fresh.

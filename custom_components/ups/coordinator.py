@@ -311,6 +311,9 @@ class UPSCoordinator(DataUpdateCoordinator[list[dict]]):
         self._cached_device_id: str | None = None
         # Timestamp of the last successful poll (diagnostic sensor).
         self.last_success_time: datetime | None = None
+        # Scheduling and retrieval success are independent: cached/error cycles
+        # can move the next poll without making the carrier data fresh.
+        self.poll_schedule_time: datetime | None = None
         # Rolling record of individual fetch outcomes for diagnostics. Holds
         # no tracking codes — a duration and an outcome is all a throttle
         # report needs, and diagnostics get pasted into public issues.
@@ -367,6 +370,7 @@ class UPSCoordinator(DataUpdateCoordinator[list[dict]]):
             remaining = self._standdown_until_utc - time.time()
             if remaining > 0:
                 self.update_interval = timedelta(seconds=remaining)
+                self.poll_schedule_time = datetime.now(UTC)
         last_fetch = stored.get("last_fetch_utc")
         if isinstance(last_fetch, (int, float)):
             self._last_fetch_utc = float(last_fetch)
@@ -441,6 +445,9 @@ class UPSCoordinator(DataUpdateCoordinator[list[dict]]):
             self.update_interval = _next_update_interval(
                 now, wait_seconds, self.config_entry.entry_id
             )
+        self.poll_schedule_time = (
+            now.astimezone(UTC) if self.update_interval is not None else None
+        )
 
     def seed_from_cache(self) -> bool:
         """Seed the initial state without HTTP; return whether parcels were configured.
@@ -835,6 +842,7 @@ class UPSCoordinator(DataUpdateCoordinator[list[dict]]):
             # interval itself has to carry a backoff that lasts longer than
             # one skipped poll.
             self.update_interval = timedelta(seconds=backoff_seconds)
+            self.poll_schedule_time = datetime.now(UTC)
             self._current_tier_minutes = None
             self._persist_cache()
             # No ``UpdateFailed``: raising discards everything built above and

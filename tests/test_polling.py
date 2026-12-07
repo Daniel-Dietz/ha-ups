@@ -9,6 +9,7 @@ from datetime import UTC, datetime, timedelta
 import time
 from unittest.mock import AsyncMock
 
+import pytest
 from pytest_homeassistant_custom_component.common import (
     MockConfigEntry,
     async_fire_time_changed,
@@ -38,6 +39,7 @@ from custom_components.ups.coordinator import (
     _next_update_interval,
     _stagger_minutes,
 )
+from custom_components.ups.sensor import UPSLastUpdateSensor, UPSNextUpdateSensor
 
 from .payloads import ACTIVE_CODE, DELIVERED_CODE, active_sample, delivered_sample
 
@@ -1114,3 +1116,66 @@ async def test_the_soft_limit_warns_once_not_every_cycle(hass, caplog):
     await coordinator._async_update_data()
 
     assert "parcels that still need updates" not in caplog.text
+
+
+@pytest.mark.parametrize("cycle", ["budget", "failure"])
+async def test_next_update_forecast_uses_current_cycle_after_stale_success(
+    hass, freezer, real_budget, cycle
+):
+    """Cached/error cycles reschedule without pretending the carrier succeeded."""
+    freezer.move_to("2026-06-30T12:00:00+00:00")
+    entry = _entry_with([{CONF_TRACKING_CODE: ACTIVE_CODE}])
+    entry.add_to_hass(hass)
+    client = _fake_client()
+    client.async_get_parcel.return_value = active_sample()
+    coordinator = UPSCoordinator(hass, client, entry)
+    await coordinator.async_refresh()
+    successful = coordinator.last_success_time
+    assert successful == datetime(2026, 6, 30, 12, 0, tzinfo=UTC)
+
+    freezer.move_to("2026-06-30T13:00:00+00:00")
+    if cycle == "budget":
+        coordinator._budget.exhaust()
+    else:
+        client.async_get_parcel.side_effect = UPSApiError("HTTP 500")
+    await coordinator.async_refresh()
+
+    planned = datetime(2026, 6, 30, 13, 0, tzinfo=UTC)
+    assert coordinator.update_interval is not None
+    assert coordinator.last_update_success
+    assert coordinator.last_success_time == successful
+    assert UPSLastUpdateSensor(coordinator, entry).native_value == successful
+    forecast = UPSNextUpdateSensor(coordinator, entry)
+    assert forecast.available
+    assert forecast.native_value == planned + coordinator.update_interval
+    assert forecast.native_value > planned
+    assert client.async_get_parcel.await_count == (1 if cycle == "budget" else 2)
+
+
+async def test_next_update_forecast_after_cache_seed_keeps_success_unknown(
+    hass, freezer, real_budget
+):
+    """A known restored stand-down predicts a deadline without a carrier call."""
+    freezer.move_to("2026-06-30T13:00:00+00:00")
+    entry = _entry_with([{CONF_TRACKING_CODE: ACTIVE_CODE}])
+    entry.add_to_hass(hass)
+    client = _fake_client()
+    coordinator = UPSCoordinator(hass, client, entry)
+    coordinator._store.async_load = AsyncMock(
+        return_value={
+            "raw_cache": {ACTIVE_CODE: active_sample()},
+            "standdown_until_utc": time.time() + 2 * 60 * 60,
+        }
+    )
+    await coordinator.async_load_cache()
+    assert UPSNextUpdateSensor(coordinator, entry).native_value == datetime(
+        2026, 6, 30, 15, 0, tzinfo=UTC
+    )
+    assert coordinator.seed_from_cache()
+
+    forecast = UPSNextUpdateSensor(coordinator, entry)
+    assert forecast.native_value == datetime(2026, 6, 30, 15, 0, tzinfo=UTC)
+    assert coordinator.last_success_time is None
+    assert UPSLastUpdateSensor(coordinator, entry).native_value is None
+    assert forecast.extra_state_attributes == {"poll_paused": False}
+    client.async_get_parcel.assert_not_called()

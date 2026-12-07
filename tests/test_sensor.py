@@ -197,7 +197,8 @@ def test_next_update_sensor_estimates_schedule_and_distinguishes_pause():
     entry.pref_disable_polling = False
     coordinator.last_update_success = True
     moment = datetime(2026, 6, 30, 0, 0, tzinfo=UTC)
-    coordinator.last_success_time = moment
+    coordinator.last_success_time = moment - timedelta(hours=1)
+    coordinator.poll_schedule_time = moment
     coordinator.update_interval = timedelta(minutes=31)
     sensor = UPSNextUpdateSensor(coordinator, entry)
     assert sensor.unique_id == f"{entry.entry_id}_next_update"
@@ -216,8 +217,10 @@ def test_next_update_sensor_estimates_schedule_and_distinguishes_pause():
     assert sensor.extra_state_attributes == {"poll_paused": True}
     coordinator.update_interval = timedelta(minutes=31)
     coordinator.last_success_time = None
+    assert sensor.native_value == moment + timedelta(minutes=31)
+    coordinator.poll_schedule_time = None
     assert sensor.native_value is None
     assert sensor.extra_state_attributes == {"poll_paused": False}
-    coordinator.last_success_time = moment
+    coordinator.poll_schedule_time = moment
     coordinator.last_update_success = False
     assert not sensor.available
