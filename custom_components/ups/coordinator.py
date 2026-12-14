@@ -671,7 +671,15 @@ class UPSCoordinator(DataUpdateCoordinator[list[dict]]):
         skipped_delivered = len(codes) - len(queue)
 
         codes_to_fetch: list[str] = []
-        if queue and not self._budget_holds() and not self._standing_down():
+        # Manual refreshes use HA's shorter debounce instead of update_interval.
+        # Apply the persisted request gap before any budget is spent or HTTP starts.
+        since_last_fetch = self.seconds_since_last_fetch
+        if (
+            queue
+            and not self._budget_holds()
+            and not self._standing_down()
+            and (since_last_fetch is None or since_last_fetch >= MIN_CYCLE_GAP_SECONDS)
+        ):
             codes_to_fetch = [queue[0]]
 
         # The single most useful line in a post-mortem: what the cycle chose

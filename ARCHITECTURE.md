@@ -35,7 +35,7 @@ custom_components/ups/
     └── nl.json
 ```
 
-The refresh button calls the same coordinator method as option changes and cannot bypass the budget or cooldown.
+The refresh button calls the same coordinator method as option changes and cannot bypass the budget, failure cooldown or five-minute minimum request gap.
 
 ## Data flow
 
@@ -124,8 +124,10 @@ turn has not come.
 
 ### `coordinator.py`
 - `_async_update_data()` spends **at most one request per cycle**, then
-  republishes every tracked parcel. Gated by `_budget_holds()` and
-  `_standing_down()`, in that order.
+  republishes every tracked parcel. The budget, active failure stand-down and
+  elapsed time since the persisted last request attempt all gate the fetch,
+  including manual refreshes. A denied cycle neither spends a token nor
+  advances the last request or successful-retrieval timestamp.
 - `_fetch_queue()` ranks the tracked codes — see [Queue
   order](#queue-order).
 - `_publish()` normalises, splits active/delivered, applies the retention
@@ -164,6 +166,9 @@ so the carrier-specific half is unit-testable without Home Assistant.
 - `UPSNextDeliverySensor` — earliest `planned_from`. `None` unless a tracked
   parcel currently carries an ``sdd``/``sdst``/``sdt`` estimate.
 - `UPSDeliveredParcelsSensor`, `UPSLastUpdateSensor` (diagnostic, TIMESTAMP).
+- `UPSNextUpdateSensor` (diagnostic, TIMESTAMP) uses `poll_schedule_time` plus
+  the effective interval. Scheduling is independent of successful retrieval,
+  so cache-only and failed cycles do not make stale carrier data look fresh.
 
 ### `diagnostics.py`
 Diagnostics export only canonical status counts, scheduler metrics and controlled fetch duration/outcome. They never export arbitrary carrier payloads, tracking identifiers or options.
@@ -183,7 +188,10 @@ nothing; how soon we may *ask* decides everything.
 
 The next cycle is `max(seconds_until_token, MIN_CYCLE_GAP_SECONDS)` plus a
 stable per-install stagger plus jitter — all **additive**, so a computed
-cadence can never come out faster than the budget allows.
+cadence can never come out faster than the budget allows. The same 300-second
+floor is checked immediately before a request attempt, because Home Assistant's
+manual-refresh debounce is shorter than the automatic interval. It uses the
+persisted `last_fetch_utc`, so reloading does not permit an early request.
 
 `REQUEST_BUDGET_REFILL_SECONDS` is 4500 (75 min) although the measured beat is
 60. Asking hourly nets *fewer* requests per day, because a request arriving
@@ -305,7 +313,8 @@ the newest scan, or such a parcel would sort last forever and the days-based
 retention filter — which keeps what it cannot parse — would never drop it.
 
 ### Budget-aware refresh button
-The button requests a normal coordinator cycle. The existing budget, one-request queue and stand-down remain authoritative.
+The button requests a normal coordinator cycle. The budget, one-request queue,
+failure stand-down and persisted minimum request gap remain authoritative.
 
 ### No quiet window, no daily anchors
 Every sibling pauses 00:00–06:00 local. Here the load is already capped by the
@@ -382,6 +391,7 @@ the hub's `device_id`.
 | `UPSAwaitingPickupSensor` | `{entry_id}_awaiting_pickup` |
 | `UPSDeliveredParcelsSensor` | `{entry_id}_delivered_parcels` |
 | `UPSLastUpdateSensor` | `{entry_id}_last_update` |
+| `UPSNextUpdateSensor` | `{entry_id}_next_update` |
 | `UPSDeliveriesCalendar` | `{entry_id}_deliveries` |
 
 The setup-time stale-entity sweep treats any `sensor` entity whose unique_id

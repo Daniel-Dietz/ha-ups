@@ -129,6 +129,17 @@ async def run_runtime(
                 assert incoming.state == "1"
                 assert incoming.attributes["parcels"][0]["barcode"] == CODE
                 fetch.assert_awaited_once()
+                # Wait past HA's native 10-second refresh debounce, while
+                # staying inside UPS's five-minute minimum request gap.
+                await asyncio.sleep(10.1)
+                refresh = state_by_uid(hass, "button", "ups", f"{ups.entry_id}_refresh")
+                await hass.services.async_call(
+                    "button", "press", {"entity_id": refresh.entity_id}, blocking=True
+                )
+                await hass.async_block_till_done()
+                assert fetch.await_count == 1, (
+                    "manual refresh bypassed the minimum request gap"
+                )
                 aggregate = state_by_uid(
                     hass, "sensor", "parcel_aggregator", "parcel_aggregator_incoming"
                 )

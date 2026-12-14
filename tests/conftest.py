@@ -20,18 +20,21 @@ def unlimited_budget():
     In production a cycle spends one request and the next is an hour away, so
     a test that drives ``_async_update_data`` a few times in a row would
     otherwise run dry and assert nothing. The tests that are *about* the
-    budget opt back in via ``real_budget``.
+    budget and minimum request gap opt back in via ``real_budget``.
     """
     original = (
         coordinator.REQUEST_BUDGET_CAPACITY,
         coordinator.REQUEST_BUDGET_REFILL_SECONDS,
+        coordinator.MIN_CYCLE_GAP_SECONDS,
     )
     coordinator.REQUEST_BUDGET_CAPACITY = 10_000
     coordinator.REQUEST_BUDGET_REFILL_SECONDS = 1
+    coordinator.MIN_CYCLE_GAP_SECONDS = 0
     yield
     (
         coordinator.REQUEST_BUDGET_CAPACITY,
         coordinator.REQUEST_BUDGET_REFILL_SECONDS,
+        coordinator.MIN_CYCLE_GAP_SECONDS,
     ) = original
 
 
@@ -40,6 +43,7 @@ def real_budget(unlimited_budget):
     """Restore the real budget for the tests that exercise it."""
     coordinator.REQUEST_BUDGET_CAPACITY = const.REQUEST_BUDGET_CAPACITY
     coordinator.REQUEST_BUDGET_REFILL_SECONDS = const.REQUEST_BUDGET_REFILL_SECONDS
+    coordinator.MIN_CYCLE_GAP_SECONDS = const.MIN_CYCLE_GAP_SECONDS
     return const.REQUEST_BUDGET_CAPACITY
 
 

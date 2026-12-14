@@ -413,7 +413,7 @@ async def test_every_tracked_parcel_is_still_published(hass):
     assert len(data) + len(coordinator.delivered) == len(codes)
 
 
-async def test_refreshes_stop_once_the_budget_is_spent(hass, real_budget):
+async def test_refreshes_stop_once_the_budget_is_spent(hass, freezer, real_budget):
     entry = _entry_with([{CONF_TRACKING_CODE: ACTIVE_CODE}])
     entry.add_to_hass(hass)
     client = _fake_client()
@@ -422,6 +422,7 @@ async def test_refreshes_stop_once_the_budget_is_spent(hass, real_budget):
 
     for _ in range(REQUEST_BUDGET_CAPACITY):
         await coordinator._async_update_data()
+        freezer.tick(timedelta(seconds=MIN_CYCLE_GAP_SECONDS))
     assert client.async_get_parcel.call_count == REQUEST_BUDGET_CAPACITY
 
     first = await coordinator._async_update_data()
@@ -432,7 +433,7 @@ async def test_refreshes_stop_once_the_budget_is_spent(hass, real_budget):
     assert second == first
 
 
-async def test_the_budget_refills_with_time(hass, real_budget):
+async def test_the_budget_refills_with_time(hass, freezer, real_budget):
     entry = _entry_with([{CONF_TRACKING_CODE: ACTIVE_CODE}])
     entry.add_to_hass(hass)
     client = _fake_client()
@@ -441,9 +442,10 @@ async def test_the_budget_refills_with_time(hass, real_budget):
 
     for _ in range(REQUEST_BUDGET_CAPACITY + 1):
         await coordinator._async_update_data()
+        freezer.tick(timedelta(seconds=MIN_CYCLE_GAP_SECONDS))
     spent = client.async_get_parcel.call_count
 
-    coordinator._budget.updated_utc -= REQUEST_BUDGET_REFILL_SECONDS + 1
+    freezer.tick(timedelta(seconds=REQUEST_BUDGET_REFILL_SECONDS + 1))
     await coordinator._async_update_data()
 
     assert client.async_get_parcel.call_count == spent + 1
@@ -988,7 +990,7 @@ async def test_a_stand_down_is_not_cut_short_by_the_budget(hass, real_budget):
     )
 
 
-async def test_three_codes_pasted_at_once_are_not_polled_at_once(hass):
+async def test_three_codes_pasted_at_once_are_not_polled_at_once(hass, real_budget):
     """The options form takes a whole list, so a bulk add is one submit.
 
     Three codes arriving together must still become three cycles minutes
@@ -1017,7 +1019,9 @@ async def test_three_codes_pasted_at_once_are_not_polled_at_once(hass):
     assert coordinator.update_interval >= timedelta(seconds=MIN_CYCLE_GAP_SECONDS)
 
 
-async def test_a_bulk_add_drains_the_budget_no_faster_than_it_allows(hass, real_budget):
+async def test_a_bulk_add_drains_the_budget_no_faster_than_it_allows(
+    hass, freezer, real_budget
+):
     """Three codes, three tokens — then it stops, rather than hanging."""
     entry = _entry_with([])
     entry.add_to_hass(hass)
@@ -1035,6 +1039,7 @@ async def test_a_bulk_add_drains_the_budget_no_faster_than_it_allows(hass, real_
     )
     for _ in range(len(codes)):
         await coordinator._async_update_data()
+        freezer.tick(timedelta(seconds=MIN_CYCLE_GAP_SECONDS))
 
     assert client.async_get_parcel.call_count == REQUEST_BUDGET_CAPACITY
 
@@ -1179,3 +1184,47 @@ async def test_next_update_forecast_after_cache_seed_keeps_success_unknown(
     assert UPSLastUpdateSensor(coordinator, entry).native_value is None
     assert forecast.extra_state_attributes == {"poll_paused": False}
     client.async_get_parcel.assert_not_called()
+
+
+@pytest.mark.parametrize("restart", [False, True])
+@pytest.mark.parametrize(("elapsed", "expected_fetches"), [(10, 1), (299, 1), (300, 2)])
+async def test_manual_refresh_respects_minimum_cycle_gap(
+    hass, freezer, real_budget, restart, elapsed, expected_fetches
+):
+    """Manual requests and cache-restored requests obey the same 300s floor."""
+    freezer.move_to("2026-06-30T12:00:00+00:00")
+    entry = _entry_with([{CONF_TRACKING_CODE: ACTIVE_CODE}])
+    entry.add_to_hass(hass)
+    client = _fake_client()
+    client.async_get_parcel.return_value = active_sample()
+    coordinator = UPSCoordinator(hass, client, entry)
+    await coordinator.async_refresh()
+    initial_fetch = coordinator._last_fetch_utc
+    assert client.async_get_parcel.await_count == 1
+
+    if restart:
+        stored = {
+            "last_fetch_utc": coordinator._last_fetch_utc,
+            "raw_cache": coordinator._raw_cache,
+            "attempted_codes": sorted(coordinator._attempted_codes),
+            "last_fetch_by_code": coordinator._last_fetch_by_code,
+            "budget": coordinator._budget.as_dict(),
+        }
+        coordinator = UPSCoordinator(hass, client, entry)
+        coordinator._store.async_load = AsyncMock(return_value=stored)
+        await coordinator.async_load_cache()
+        assert coordinator.seed_from_cache()
+
+    last_success = coordinator.last_success_time
+    freezer.tick(timedelta(seconds=elapsed))
+    try:
+        await coordinator.async_request_refresh()
+
+        assert client.async_get_parcel.await_count == expected_fetches
+        assert coordinator.data[0]["barcode"] == ACTIVE_CODE
+        if expected_fetches == 1:
+            assert coordinator._last_fetch_utc == initial_fetch
+            assert coordinator.last_success_time == last_success
+            assert coordinator._budget.available() == REQUEST_BUDGET_CAPACITY - 1
+    finally:
+        await coordinator.async_shutdown()

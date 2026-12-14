@@ -438,9 +438,25 @@ def test_the_lookup_does_not_go_back_to_the_guarded_get_status():
     assert TRACKING_API_URL.split("?")[0].endswith("/Track/GetSummaryStatus")
 
 
-async def test_rate_limit_preserves_retry_after():
+@pytest.mark.parametrize(
+    ("header", "expected"),
+    [
+        ("7200", 7200),
+        ("Tue, 30 Jun 2026 12:05:00 GMT", 300),
+        ("Tue, 30 Jun 2026 11:00:00 GMT", 0),
+        ("Tue, 30 Jun 2026 12:05:00", None),
+        ("not a date", None),
+        ("NaN", None),
+        ("inf", None),
+        ("-1", 0),
+        ("999999999", 30 * 24 * 60 * 60),
+    ],
+)
+async def test_rate_limit_preserves_retry_after(freezer, header, expected):
+    """Dates and invalid hints must preserve a bounded, meaningful backoff."""
+    freezer.move_to("2026-06-30T12:00:00+00:00")
     response = _response(429)
-    response.headers.get.return_value = "7200"
+    response.headers.get.return_value = header
     session = _session(
         cookies=[_cookie("X-XSRF-TOKEN-ST", "csrf-value")],
         post_responses=[response],
@@ -448,7 +464,7 @@ async def test_rate_limit_preserves_retry_after():
     with pytest.raises(UPSApiError) as exc:
         await UPSApiClient(session).async_get_parcel(CODE)
     assert exc.value.status_code == 429
-    assert exc.value.retry_after == 7200
+    assert exc.value.retry_after == expected
 
 
 async def test_carrier_error_never_exposes_server_text(caplog):

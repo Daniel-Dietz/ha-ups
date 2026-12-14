@@ -7,7 +7,7 @@ from homeassistant.helpers import entity_registry as er
 import pytest
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
-from custom_components.ups.api import UPSApiError
+from custom_components.ups.api import UPSApiClient, UPSApiError
 from custom_components.ups.const import CONF_PARCELS, CONF_TRACKING_CODE, DOMAIN
 
 from .payloads import ACTIVE_CODE, active_sample as _sample
@@ -93,6 +93,31 @@ async def test_a_failed_platform_forward_closes_the_session(hass):
         await hass.async_block_till_done()
 
     assert entry.runtime_data.session.closed
+
+
+async def test_cache_load_failure_closes_owned_session(hass):
+    """A failure before runtime_data exists must still release its session."""
+    entry = MockConfigEntry(domain=DOMAIN, unique_id=DOMAIN)
+    entry.add_to_hass(hass)
+    sessions = []
+
+    def capture_client(session):
+        sessions.append(session)
+        return UPSApiClient(session)
+
+    with (
+        patch("custom_components.ups.UPSApiClient", side_effect=capture_client),
+        patch(
+            "custom_components.ups.coordinator.UPSCoordinator.async_load_cache",
+            side_effect=RuntimeError("synthetic cache failure"),
+        ),
+    ):
+        assert not await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+    assert len(sessions) == 1
+    assert sessions[0].closed
+    assert entry.state is ConfigEntryState.SETUP_ERROR
 
 
 async def test_setup_without_parcels_still_loads(hass):

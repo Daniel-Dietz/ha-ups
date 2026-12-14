@@ -46,7 +46,7 @@ A custom Home Assistant integration that tracks your [UPS](https://www.ups.com/t
 - Events + device triggers for no-code automations (parcel registered, status changed, delivered)
 - Opt-in per-parcel status history
 - Separate diagnostics for the last successful retrieval and the next expected update
-- Budget-controlled manual refresh button: requests the normal coordinator cycle; it cannot bypass the budget or cooldown.
+- Budget-controlled manual refresh button: requests the normal coordinator cycle; it cannot bypass the budget, failure cooldown or five-minute minimum request gap.
 
 The next-update estimate follows the latest scheduled cycle, including budget waits and failure cooldowns. It does not advance the separate last-success timestamp. A known schedule can be displayed before the first successful retrieval; a paused or unknown schedule has no forecast.
 
@@ -111,7 +111,9 @@ carefully:
   long as your retention setting says, and costs nothing;
 - **nothing can force a burst.** A service call, an options change or
   `homeassistant.update_entity` is served from the last known data when there
-  is no allowance left;
+  is no allowance left, a failure cooldown is active, or fewer than five
+  minutes have elapsed since the previous request attempt. The last attempt
+  is persisted, so reloading cannot bypass this gap;
 - **restarting Home Assistant costs no requests at all.** Parcels are
   published from disk, so restarting repeatedly while you configure things
   doesn't pile anything up;

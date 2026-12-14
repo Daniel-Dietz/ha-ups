@@ -257,4 +257,10 @@ here.
 
 ## Next expected update diagnostic
 
-The diagnostic **Next expected update** sensor estimates the next automatic refresh from the last successful retrieval and the current coordinator interval. It follows dynamic schedules (including overnight quiet hours) and is unknown before the first successful retrieval or when automatic polling is suspended. The `poll_paused` attribute distinguishes intentional suspension from an unknown estimate. The sensor is unavailable when the coordinator reports a failed update. The estimate does not include every scheduling delay or rate-limit retry; allow a small grace period. The existing Last successful update sensor remains unchanged.
+The diagnostic **Next expected update** sensor estimates the next automatic refresh from `poll_schedule_time` and the effective coordinator interval, including budget waits, failure cooldowns and restored cache scheduling. UPS has no overnight quiet window. A known schedule can be displayed before the first successful retrieval; an unknown or suspended schedule has no forecast. The `poll_paused` attribute distinguishes intentional suspension from an unknown estimate. The sensor is unavailable when the coordinator reports a failed update. The estimate does not include every Home Assistant scheduling delay; allow a small grace period. The separate Last successful update sensor advances only under its successful-retrieval rules.
+
+Every fetch path also checks the five-minute minimum gap from the persisted
+`last_fetch_utc` before spending budget. HA's shorter manual-refresh debounce
+does not replace this gate. A cache-only cycle must neither consume a token nor
+move the last-attempt or last-success timestamp. Tests that exercise request
+timing use `real_budget`, including after a cache reload.
