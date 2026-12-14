@@ -30,6 +30,7 @@ fetch-request shape a real browser does not send on it.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 import logging
@@ -227,15 +228,16 @@ class UPSApiClient:
         """Initialise the client with a session carrying its own cookie jar."""
         self._session = session
         self._bootstrapped = False
-        # Track POSTs actually sent, for the caller's accounting. A lookup is
-        # normally one, but a 401 re-bootstrap sends a second for the same
-        # parcel, and on an allowance of three per address a request the
-        # budget never hears about is the difference between resting and
-        # hanging.
+        # Actual POST count for diagnostics. A permitted 401 recovery may send
+        # one additional POST, with its own reservation before transmission.
         self.requests_made = 0
 
     async def async_get_parcel(
-        self, tracking_code: str, *, locale: str = DEFAULT_LOCALE
+        self,
+        tracking_code: str,
+        *,
+        locale: str = DEFAULT_LOCALE,
+        reserve_retry: Callable[[], bool] | None = None,
     ) -> dict[str, Any] | None:
         """Fetch one parcel's tracking details.
 
@@ -244,9 +246,12 @@ class UPSApiClient:
         found in database) — a normal, expected state, never an error. Any
         other failure (a hang, a non-200, an HTML body, a persistent 401)
         raises :class:`UPSApiError`; network errors propagate as
-        ``aiohttp.ClientError``.
+        ``aiohttp.ClientError``. A 401 retry requires ``reserve_retry`` to
+        reserve an additional token after bootstrap and before its POST.
         """
-        if not self._bootstrapped:
+        if not self._bootstrapped or not self._xsrf_header():
+            # A previously valid cookie may expire between lookup cycles.
+            self._bootstrapped = False
             await self._async_bootstrap(locale)
 
         self._require_xsrf()
@@ -268,6 +273,10 @@ class UPSApiClient:
             # exact three-requests-for-a-wrong-diagnosis loop the guard exists
             # to stop.
             self._require_xsrf()
+            # The first POST already consumed its token. A retry needs its own
+            # reservation before sending, never best-effort accounting later.
+            if reserve_retry is None or not reserve_retry():
+                raise
             return await self._async_track(tracking_code, locale)
 
     def _require_xsrf(self) -> None:

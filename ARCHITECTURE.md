@@ -35,7 +35,7 @@ custom_components/ups/
     └── nl.json
 ```
 
-The refresh button calls the same coordinator method as option changes and cannot bypass the budget, failure cooldown or five-minute minimum request gap.
+The refresh button calls the same coordinator method as option changes and cannot bypass the budget, failure cooldown or five-minute minimum poll-cycle gap.
 
 ## Data flow
 
@@ -102,11 +102,12 @@ turn has not come.
 - Returns `trackDetails[0]` for a known parcel, `None` for `errorCode: "504"`
   (not found — a normal state), and raises `UPSApiError` for everything else.
   `UPSApiError.timed_out` distinguishes silence from an answered failure.
-- Re-bootstraps at most once per lookup on a 401; both the first attempt and
-  the retry pass through `_require_xsrf()`, which refuses to spend a request
-  the missing CSRF cookie has already doomed.
-- `requests_made` counts track POSTs actually sent, so the coordinator can
-  charge the budget for a 401's second POST.
+- Bootstraps again when the saved CSRF cookie expires. Re-bootstraps at most
+  once per lookup on a 401; both attempts pass through `_require_xsrf()`.
+  The retry also requires the coordinator's reservation callback to spend an
+  additional token immediately before its POST. A denied retry propagates the
+  original 401 without sending it; there is no later best-effort charge.
+- `requests_made` counts track POSTs actually sent for diagnostics.
 - `_accept_language()` derives `Accept-Language` from the resolved `loc`.
   Asking for `loc=en_NL` while claiming `en-US` is exactly the internal
   inconsistency the guard's profile-completeness scoring exists to catch.
@@ -189,9 +190,11 @@ nothing; how soon we may *ask* decides everything.
 The next cycle is `max(seconds_until_token, MIN_CYCLE_GAP_SECONDS)` plus a
 stable per-install stagger plus jitter — all **additive**, so a computed
 cadence can never come out faster than the budget allows. The same 300-second
-floor is checked immediately before a request attempt, because Home Assistant's
+poll-cycle floor is checked before a lookup, because Home Assistant's
 manual-refresh debounce is shorter than the automatic interval. It uses the
-persisted `last_fetch_utc`, so reloading does not permit an early request.
+persisted `last_fetch_utc`, so reloading does not permit an early cycle. One
+401 recovery may retry within that cycle only after reserving another token;
+the first lookup token was already reserved before the cycle started.
 
 `REQUEST_BUDGET_REFILL_SECONDS` is 4500 (75 min) although the measured beat is
 60. Asking hourly nets *fewer* requests per day, because a request arriving
@@ -362,6 +365,11 @@ from cache after a restart.
     "budget": {"tokens": float, "updated_utc": float},
 }
 ```
+
+Native unload stops the coordinator scheduler and then saves the same complete
+snapshot immediately, so an entry reload before the delayed save retains the
+floor, budget and stand-down. Failed setup that never loaded or changed the
+cache cannot write default state over an existing store.
 
 All wall-clock, so it survives a restart. A backwards clock jump (a Pi with no
 RTC syncing after boot) re-anchors rather than banking the skew as credit.

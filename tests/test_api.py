@@ -5,9 +5,17 @@ from http.cookies import Morsel
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.ups.api import GUARD_HEADERS, UPSApiClient, UPSApiError
-from custom_components.ups.const import BOOTSTRAP_URL, TRACKING_API_URL
+from custom_components.ups.const import (
+    BOOTSTRAP_URL,
+    CONF_PARCELS,
+    CONF_TRACKING_CODE,
+    DOMAIN,
+    TRACKING_API_URL,
+)
+from custom_components.ups.coordinator import UPSCoordinator
 
 CODE = "1Z999AA10123456784"
 
@@ -255,7 +263,7 @@ async def test_401_rebootstraps_once_then_succeeds():
     )
     client = UPSApiClient(session)
 
-    parcel = await client.async_get_parcel(CODE)
+    parcel = await client.async_get_parcel(CODE, reserve_retry=lambda: True)
 
     assert parcel["requestedTrackingNumber"] == CODE
     assert session.get.call_count == 2  # initial bootstrap + re-bootstrap
@@ -270,7 +278,7 @@ async def test_401_twice_raises():
     client = UPSApiClient(session)
 
     with pytest.raises(UPSApiError):
-        await client.async_get_parcel(CODE)
+        await client.async_get_parcel(CODE, reserve_retry=lambda: True)
 
 
 async def test_a_rebootstrap_that_loses_the_cookie_sends_nothing():
@@ -481,3 +489,72 @@ async def test_carrier_error_never_exposes_server_text(caplog):
     assert "PRIVATE_TOKEN" not in str(exc.value)
     assert "PRIVATE_TOKEN" not in caplog.text
     assert CODE not in caplog.text
+
+
+async def test_expired_cookie_is_bootstrapped_again():
+    """An expired cookie must not strand an otherwise bootstrapped client."""
+    session = _session(
+        cookies=[_cookie("X-XSRF-TOKEN-ST", "initial")],
+        post_responses=[
+            _response(200, _envelope({"requestedTrackingNumber": CODE})),
+            _response(200, _envelope({"requestedTrackingNumber": CODE})),
+        ],
+    )
+
+    def bootstrap(*args, **kwargs):
+        session.cookie_jar._cookies = [
+            _cookie("X-XSRF-TOKEN-ST", f"renewed-{session.get.call_count}")
+        ]
+        return _ctx(_response(200))
+
+    session.get.side_effect = bootstrap
+    client = UPSApiClient(session)
+    await client.async_get_parcel(CODE)
+    session.cookie_jar._cookies = []
+
+    parcel = await client.async_get_parcel(CODE)
+
+    assert parcel["requestedTrackingNumber"] == CODE
+    assert session.get.call_count == 2
+    assert session.post.call_count == 2
+    assert session.post.call_args.kwargs["headers"]["X-XSRF-TOKEN"] == "renewed-2"
+
+
+@pytest.mark.parametrize(("tokens", "post_count"), [(1, 1), (2, 2)])
+async def test_retry_respects_remaining_budget(hass, real_budget, tokens, post_count):
+    """The real API and coordinator must reserve every retry before its POST."""
+    session = _session(
+        cookies=[_cookie("X-XSRF-TOKEN-ST", "synthetic-csrf")],
+        post_responses=[
+            _response(401),
+            _response(200, _envelope({"requestedTrackingNumber": CODE})),
+        ],
+    )
+    client = UPSApiClient(session)
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        options={CONF_PARCELS: [{CONF_TRACKING_CODE: CODE}]},
+    )
+    entry.add_to_hass(hass)
+    coordinator = UPSCoordinator(hass, client, entry)
+    coordinator._budget.tokens = tokens
+    send = session.post.side_effect
+    remaining_at_send = []
+
+    def post(*args, **kwargs):
+        remaining_at_send.append(coordinator._budget.available())
+        return send(*args, **kwargs)
+
+    session.post.side_effect = post
+    try:
+        await coordinator.async_refresh()
+
+        assert session.post.call_count == post_count
+        assert client.requests_made == post_count
+        assert coordinator._budget.available() == 0
+        assert remaining_at_send == list(range(tokens - 1, -1, -1))
+        if tokens == 1:
+            assert coordinator.last_success_time is None
+            assert coordinator._standdown_until_utc is not None
+    finally:
+        await coordinator.async_shutdown()

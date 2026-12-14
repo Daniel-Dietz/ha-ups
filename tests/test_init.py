@@ -4,11 +4,18 @@ from unittest.mock import AsyncMock, patch
 
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers.storage import Store
 import pytest
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.ups.api import UPSApiClient, UPSApiError
-from custom_components.ups.const import CONF_PARCELS, CONF_TRACKING_CODE, DOMAIN
+from custom_components.ups.const import (
+    CONF_PARCELS,
+    CONF_TRACKING_CODE,
+    DOMAIN,
+    STORAGE_KEY,
+    STORAGE_VERSION,
+)
 
 from .payloads import ACTIVE_CODE, active_sample as _sample
 
@@ -99,6 +106,13 @@ async def test_cache_load_failure_closes_owned_session(hass):
     """A failure before runtime_data exists must still release its session."""
     entry = MockConfigEntry(domain=DOMAIN, unique_id=DOMAIN)
     entry.add_to_hass(hass)
+    saved_state = {
+        "last_fetch_utc": 123.0,
+        "raw_cache": {},
+        "budget": {"tokens": 1, "updated_utc": 123.0},
+    }
+    key = f"{STORAGE_KEY}.{entry.entry_id}"
+    await Store(hass, STORAGE_VERSION, key).async_save(saved_state)
     sessions = []
 
     def capture_client(session):
@@ -118,6 +132,7 @@ async def test_cache_load_failure_closes_owned_session(hass):
     assert len(sessions) == 1
     assert sessions[0].closed
     assert entry.state is ConfigEntryState.SETUP_ERROR
+    assert await Store(hass, STORAGE_VERSION, key).async_load() == saved_state
 
 
 async def test_setup_without_parcels_still_loads(hass):
@@ -246,3 +261,35 @@ async def test_duplicate_legacy_options_publish_one_parcel(hass):
     assert incoming is not None
     assert incoming.state == "1"
     assert len(incoming.attributes["parcels"]) == 1
+
+
+async def test_native_reload_preserves_request_guard(hass, freezer, real_budget):
+    """Reload before the delayed save must retain budget and the request floor."""
+    freezer.move_to("2026-06-30T12:00:00+00:00")
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        unique_id=DOMAIN,
+        options={CONF_PARCELS: [{CONF_TRACKING_CODE: ACTIVE_CODE}]},
+    )
+    entry.add_to_hass(hass)
+    with patch(
+        "custom_components.ups.api.UPSApiClient.async_get_parcel",
+        new=AsyncMock(return_value=_sample()),
+    ) as fetch:
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+        original = entry.runtime_data.coordinator
+        await original.async_refresh()
+        attempted = original._last_fetch_utc
+        remaining = original._budget.available()
+        fetch.assert_awaited_once()
+        try:
+            assert await hass.config_entries.async_reload(entry.entry_id)
+            restored = entry.runtime_data.coordinator
+            assert restored is not original
+            assert restored._last_fetch_utc == attempted
+            assert restored._budget.available() == remaining
+            await restored.async_request_refresh()
+            fetch.assert_awaited_once()
+        finally:
+            assert await hass.config_entries.async_unload(entry.entry_id)

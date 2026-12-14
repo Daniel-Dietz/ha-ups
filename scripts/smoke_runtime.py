@@ -129,6 +129,20 @@ async def run_runtime(
                 assert incoming.state == "1"
                 assert incoming.attributes["parcels"][0]["barcode"] == CODE
                 fetch.assert_awaited_once()
+                # Exercise a real entry reload before the 15-second cache save.
+                original = ups.runtime_data.coordinator
+                attempted = original._last_fetch_utc  # noqa: SLF001
+                remaining = original._budget.available()  # noqa: SLF001
+                started_reload = asyncio.get_running_loop().time()
+                assert await hass.config_entries.async_reload(ups.entry_id)
+                assert asyncio.get_running_loop().time() - started_reload < 15
+                restored = ups.runtime_data.coordinator
+                assert restored is not original
+                assert restored._last_fetch_utc == attempted, (  # noqa: SLF001
+                    "reload lost the request floor before the delayed save"
+                )
+                assert restored._budget.available() == remaining  # noqa: SLF001
+                fetch.assert_awaited_once()
                 # Wait past HA's native 10-second refresh debounce, while
                 # staying inside UPS's five-minute minimum request gap.
                 await asyncio.sleep(10.1)

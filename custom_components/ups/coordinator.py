@@ -238,6 +238,7 @@ class UPSCoordinator(DataUpdateCoordinator[list[dict]]):
         # rather than a screen of placeholders it would have to spend the
         # whole allowance refilling.
         self._raw_cache: dict[str, dict] = {}
+        self._cache_ready = False
         # Tracking codes whose parcel has reached the terminal delivered
         # state. Skipped on every subsequent poll — see _async_update_data.
         # Rebuilt from each cycle's payloads and persisted alongside them, so
@@ -334,6 +335,7 @@ class UPSCoordinator(DataUpdateCoordinator[list[dict]]):
         """
         stored = await self._store.async_load()
         if not isinstance(stored, dict):
+            self._cache_ready = True
             return
         raw_cache = stored.get("raw_cache")
         if isinstance(raw_cache, dict):
@@ -400,22 +402,25 @@ class UPSCoordinator(DataUpdateCoordinator[list[dict]]):
             else "never",
             self._budget.available(),
         )
+        self._cache_ready = True
+
+    def _cache_snapshot(self) -> dict[str, Any]:
+        """Return the same complete state for delayed and unload writes."""
+        return {
+            "last_fetch_utc": self._last_fetch_utc,
+            "raw_cache": self._raw_cache,
+            "delivered_codes": sorted(self._delivered_codes),
+            "attempted_codes": sorted(self._attempted_codes),
+            "consecutive_failures": self._consecutive_failures,
+            "standdown_until_utc": self._standdown_until_utc,
+            "last_fetch_by_code": self._last_fetch_by_code,
+            "budget": self._budget.as_dict(),
+        }
 
     def _persist_cache(self) -> None:
         """Queue a debounced write of the cache and the fetch floor."""
-        self._store.async_delay_save(
-            lambda: {
-                "last_fetch_utc": self._last_fetch_utc,
-                "raw_cache": self._raw_cache,
-                "delivered_codes": sorted(self._delivered_codes),
-                "attempted_codes": sorted(self._attempted_codes),
-                "consecutive_failures": self._consecutive_failures,
-                "standdown_until_utc": self._standdown_until_utc,
-                "last_fetch_by_code": self._last_fetch_by_code,
-                "budget": self._budget.as_dict(),
-            },
-            STORE_SAVE_DELAY_SECONDS,
-        )
+        self._cache_ready = True
+        self._store.async_delay_save(self._cache_snapshot, STORE_SAVE_DELAY_SECONDS)
 
     def _schedule(self, now: datetime, wait_seconds: float | None) -> None:
         """Set ``update_interval``, letting an active stand-down outrank it.
@@ -672,8 +677,10 @@ class UPSCoordinator(DataUpdateCoordinator[list[dict]]):
 
         codes_to_fetch: list[str] = []
         # Manual refreshes use HA's shorter debounce instead of update_interval.
-        # Apply the persisted request gap before any budget is spent or HTTP starts.
-        since_last_fetch = self.seconds_since_last_fetch
+        # Apply the persisted poll-cycle gap before budget is spent or HTTP starts.
+        since_last_fetch = (
+            None if self._last_fetch_utc is None else time.time() - self._last_fetch_utc
+        )
         if (
             queue
             and not self._budget_holds()
@@ -735,24 +742,20 @@ class UPSCoordinator(DataUpdateCoordinator[list[dict]]):
         # failed fetch becomes a result rather than aborting the republish of
         # every other parcel.
         results: list[Any] = []
-        requests_before = self._client.requests_made
         for code in codes_to_fetch:
             started = time.monotonic()
             try:
                 results.append(
-                    await self._client.async_get_parcel(code, locale=self._locale)
+                    await self._client.async_get_parcel(
+                        code,
+                        locale=self._locale,
+                        reserve_retry=self._budget.try_spend,
+                    )
                 )
                 self._record_fetch(time.monotonic() - started, None)
             except Exception as err:  # noqa: BLE001 - collected like gather(return_exceptions=True)
                 self._record_fetch(time.monotonic() - started, err)
                 results.append(err)
-
-        # A 401 re-bootstraps and posts again for the same parcel, so one
-        # lookup can leave twice. The token above covers one; charge the rest,
-        # or the budget believes the address has more left than it does.
-        unbilled = self._client.requests_made - requests_before - len(codes_to_fetch)
-        for _ in range(max(0, unbilled)):
-            self._budget.try_spend()
 
         raws: list[dict] = []
         # Codes already represented in ``raws``, tracked by the code we *asked
@@ -977,9 +980,12 @@ class UPSCoordinator(DataUpdateCoordinator[list[dict]]):
             self._cancel_delivery_expiration = None
 
     async def async_shutdown(self) -> None:
-        """Stop the retention timer and the regular coordinator scheduler."""
+        """Stop scheduling and preserve request guards before a native reload."""
         self._cancel_delivery_timer()
         await super().async_shutdown()
+        # Failed setup must not replace an unread store with default state.
+        if self._cache_ready:
+            await self._store.async_save(self._cache_snapshot())
 
     def _update_delivered(self, delivered: list[dict]) -> None:
         """Apply retention and schedule a local update for the next expiry."""

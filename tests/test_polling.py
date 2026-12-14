@@ -1096,6 +1096,7 @@ async def test_a_401_retry_is_charged_twice(hass, real_budget):
     client = _fake_client()
 
     async def _double(*args, **kwargs):
+        assert kwargs["reserve_retry"]()
         client.requests_made += 2
         return active_sample()
 
@@ -1187,7 +1188,9 @@ async def test_next_update_forecast_after_cache_seed_keeps_success_unknown(
 
 
 @pytest.mark.parametrize("restart", [False, True])
-@pytest.mark.parametrize(("elapsed", "expected_fetches"), [(10, 1), (299, 1), (300, 2)])
+@pytest.mark.parametrize(
+    ("elapsed", "expected_fetches"), [(10, 1), (299, 1), (299.99, 1), (300, 2)]
+)
 async def test_manual_refresh_respects_minimum_cycle_gap(
     hass, freezer, real_budget, restart, elapsed, expected_fetches
 ):
