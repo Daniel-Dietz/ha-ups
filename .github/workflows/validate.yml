@@ -1,4 +1,9 @@
 name: Validate
+run-name: >-
+  ${{ github.event_name == 'pull_request' && !github.event.pull_request.draft &&
+  format('PR {0} ready {1} {2}', github.event.number, github.event.pull_request.base.sha, github.sha)
+  || format('{0} {1}', github.event_name, github.sha) }}
+
 on:
   push:
     branches: [main]
@@ -8,14 +13,48 @@ permissions:
   contents: read
 jobs:
   tests:
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Checked inputs source
+        if: github.event_name == 'pull_request'
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git -c safe.directory="$GITHUB_WORKSPACE" rev-parse HEAD)" = "$GITHUB_SHA"
+          python3 -IB .github/ci/test_merge_proof.py
+
+      - name: Verify completed PR validation
+        id: merge_proof
+        if: github.event_name == 'push' && github.run_attempt == 1
+        shell: bash
+        env:
+          MERGE_READ_TOKEN: ${{ github.token }}
+          TARGET_BRANCH: 'main'
+          CI_FILE: 'validate.yml'
+          CI_JOB_NAME: 'tests'
+          CI_INPUTS: 'source'
+          CI_REQUIRED_STEPS: '["Run UPS coverage"]'
+        run: |
+          if ! timeout 45s python3 -IB .github/ci/merge_proof.py; then
+            echo "Proof unavailable. Running full validation."
+          fi
+
       - uses: actions/setup-python@v7
+        if: steps.merge_proof.outputs.verified != 'true'
         with:
           python-version: "3.14"
       - run: pip install -r requirements-dev.txt
-      - run: python -m pytest tests/ --cov=custom_components.ups --cov-report=term-missing --cov-fail-under=95
+        if: steps.merge_proof.outputs.verified != 'true'
+      - name: Run UPS coverage
+        if: steps.merge_proof.outputs.verified != 'true'
+        run: python -m pytest tests/ --cov=custom_components.ups --cov-report=term-missing --cov-fail-under=95
   target-core:
     runs-on: ubuntu-latest
     strategy:
